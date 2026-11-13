@@ -1,19 +1,39 @@
 # @relaygpu/mcp
 
-Relay's MCP server. Your agent can find a Relay model, read its input schema, run it, poll long tasks, upload files, run workflows and search the Relay docs, all from Claude Code, Cursor, VS Code or Claude Desktop. It is built on [`@relaygpu/client`](https://www.npmjs.com/package/@relaygpu/client). The tools are generic and take the model as a string, so a model added to Relay works without a new release.
+Relay's MCP server. Your agent can find a Relay model, read its input schema, run it, poll long tasks, upload files, run workflows and search the Relay docs, all from Claude (claude.ai and Claude Desktop), Claude Code, Codex, Cursor or VS Code. It is built on [`@relaygpu/client`](https://www.npmjs.com/package/@relaygpu/client). The tools are generic and take the model as a string, so a model added to Relay works without a new release.
 
 Connect to the hosted server, or run it locally:
 
 | | How | Credential |
 |---|---|---|
-| **Hosted** (Streamable HTTP) | `https://mcp.relaygpu.com/mcp`, nothing to install | `X-API-Key: relay_sk_...` header, or `Authorization: Bearer <relay key or dashboard JWT>` |
+| **Hosted** (Streamable HTTP) | `https://mcp.relaygpu.com/mcp`, nothing to install | Sign in with your Relay account (OAuth), or send `X-API-Key: relay_sk_...`, or `Authorization: Bearer <relay key or dashboard JWT>` |
 | **Local** (stdio) | `npx -y @relaygpu/mcp` (Node ≥ 20) | `RELAY_API_KEY=relay_sk_...` in its environment; optional `RELAY_BASE_URL` (default `https://relaygpu.com`) |
 
 The server never stores your key: the hosted one reads it from each request and uses it for that request only, the local one reads it from its environment.
 
 ## Install
 
-Claude Code, Codex, Cursor and VS Code connect to the hosted server: no Node, no `npx`. Claude Desktop accepts remote servers only through OAuth, which v0 does not offer yet, so it uses the local server through a one-click bundle. Every client can also run the local server; see [Local server](#local-server-stdio).
+Every client below connects to the hosted server: no Node, no `npx`. How you sign in depends on the client:
+
+- **claude.ai and Claude Desktop** add Relay as a connector and sign in with your Relay account. A connector cannot use an API key: Claude's connector form has no field for one.
+- **Claude Code** takes either: the sign-in, or a key in a header.
+- **Codex, Cursor and VS Code** send a key in a header.
+
+Every client can also run the local server with a key; see [Local server](#local-server-stdio).
+
+### Claude (claude.ai and Claude Desktop)
+
+1. Sign in to [dashboard.relaygpu.com](https://dashboard.relaygpu.com) in your browser.
+2. In Claude, open Settings → Connectors and click **Add custom connector**.
+3. Name it `Relay` and paste `https://mcp.relaygpu.com/mcp` as the URL. Leave the OAuth Client ID and Client Secret fields empty: they are not for a Relay key. Click **Add**.
+4. Click **Connect**. Your browser opens Relay's consent page. Click **Allow**.
+5. Start a new chat. A chat opened before you connected may still ask you to reconnect.
+
+No API key is involved, and every tool works, `get_credits` and `get_usage` included. Usage is billed to your Relay account. The dashboard's Profile page lists the connection under **Connected Apps**, where you can set a spending cap or disconnect it; a disconnect takes effect within 5 minutes.
+
+The sign-in request expires after 10 minutes, which is why step 1 comes first. Claude Desktop hands the sign-in to your browser, so the browser must be signed in to claude.ai too.
+
+Want a key in Claude Desktop instead? Use the [local bundle](#claude-desktop-with-an-api-key).
 
 ### Claude Code
 
@@ -22,6 +42,8 @@ Terminal, in the CLI or the VS Code / JetBrains extension alike:
 ```bash
 claude mcp add --transport http --scope user relay https://mcp.relaygpu.com/mcp --header "X-API-Key: relay_sk_..."
 ```
+
+To sign in with your Relay account instead of a key, leave `--header` out, then run `/mcp` in a session, pick `relay` and choose **Authenticate**.
 
 `--scope user` makes it available in every project; without it the server exists only in the directory you ran the command in. Check it with `/mcp` in a new session. If the terminal answers `command not found: claude`, the extension is installed but the CLI is not: install it with `curl -fsSL https://claude.ai/install.sh | bash` (or `npm install -g @anthropic-ai/claude-code`).
 
@@ -71,7 +93,9 @@ VS Code asks for the key once and keeps it in its secret storage. By hand, in `.
 }
 ```
 
-### Claude Desktop
+### Claude Desktop with an API key
+
+The connector above needs no key. To run Relay in Claude Desktop with a key, install the local bundle:
 
 1. Download [`relay.mcpb`](https://github.com/OpenGPU-Network/relaygpu-mcp/releases/latest/download/relay.mcpb).
 2. Double-click it. Claude Desktop opens an install dialog: click **Install**.
@@ -81,7 +105,7 @@ VS Code asks for the key once and keeps it in its secret storage. By hand, in `.
 
 The bundle runs on Claude Desktop's built-in Node, so nothing else needs to be installed. `get_credits` and `get_usage` read the account, so they take a dashboard JWT or a custom-tier superkey, never a plain key; every other tool works with a plain key.
 
-By hand instead: Settings → Developer → Edit Config opens `claude_desktop_config.json` in your default editor. Add the block below at the top level, save, then quit Claude Desktop (⌘Q) and reopen it:
+By hand instead: Settings → Developer → Edit Config opens `claude_desktop_config.json` in your default editor. That file takes local servers only: a `url` with `headers` (the Cursor block) does not work there. Add the block below at the top level, save, then quit Claude Desktop (⌘Q) and reopen it:
 
 ```json
 {
@@ -110,6 +134,7 @@ Ready-to-copy files are in [`examples/`](examples/).
 
 ## Troubleshooting
 
+- **Claude asks you to sign in, and there is nowhere to paste a key** (claude.ai, Claude Desktop connector). That is how connectors work: they sign in with your Relay account and cannot send a key. Follow [Claude (claude.ai and Claude Desktop)](#claude-claudeai-and-claude-desktop), or use the [local bundle](#claude-desktop-with-an-api-key) if you need a key.
 - **"Server disconnected", "spawn npx ENOENT" or "Executable not found: npx"** (Claude Desktop, Cursor). Apps opened from the Dock or Start menu do not load your shell profile, so a Node installed with nvm, Volta or Homebrew is not on their PATH. Use the Claude Desktop bundle, or put the full path in `"command"`: run `which npx` in a terminal and paste the result (for example `/Users/you/.nvm/versions/node/v22.22.0/bin/npx`).
 - **`TypeError: Relay: no global fetch`**: the client started Node 16 or older. Install Node 20 or newer, or point `"command"` at a newer `npx`.
 - **Windows**: if the client cannot start `npx`, use `"command": "cmd"` with `"args": ["/c", "npx", "-y", "@relaygpu/mcp"]`.

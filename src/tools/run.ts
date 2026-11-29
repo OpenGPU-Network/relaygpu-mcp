@@ -1,10 +1,10 @@
 // run_model (one submit, bounded wait, task_id past the window) and check_task (keyless poll).
 import { z } from "zod";
-import { isAccepted, outputText, type ResponsesResponse, type TaskStatus } from "@relaygpu/client";
+import { isAccepted, type TaskStatus } from "@relaygpu/client";
 import { defineTool, type ToolDef } from "../context.js";
 import type { Store } from "../media.js";
 import { MODE_SENTENCE, schemaProps } from "./catalog.js";
-import { INCOMPLETE_NOTE, RESPONSES, TEXT_NOTE, endpointArg, withoutOutputText } from "./responses.js";
+import { INCOMPLETE_NOTE, RESPONSES, endpointArg } from "./responses.js";
 import { CHECK_WAIT_MAX_S, RUN_WAIT_MAX_S, asyncAnswer, doNotResubmit, failedError, stillRunning, waitOrCurrent, waitSecondsArg } from "./pending.js";
 
 export const DO_NOT_RESUBMIT = doNotResubmit("check_task");
@@ -32,13 +32,6 @@ export function submitBody(input: Record<string, unknown>, asyncRoute: boolean):
   return { body, notes };
 }
 
-/** A Responses answer: its text once, as `output_text`, and the object without that text (every other field untouched). */
-function responsesOutput(res: Record<string, unknown>) {
-  const notes = [TEXT_NOTE];
-  if (res.status === "incomplete") notes.push(INCOMPLETE_NOTE);
-  return { body: withoutOutputText(res), output_text: outputText(res as ResponsesResponse), notes };
-}
-
 const inlineImagesArg = z
   .boolean()
   .optional()
@@ -56,7 +49,7 @@ const run_model = defineTool({
     "lists responses on the OpenAI Responses API (input per get_model(model, endpoint: responses)). It is stateless: send " +
     "the whole conversation in input each turn; Relay refuses store: true, previous_response_id, conversation, background, " +
     "tools other than function and include values other than reasoning.encrypted_content with 422 before anything runs; " +
-    "direct mode only. It answers inline: output_text, and output without that text.",
+    "direct mode only. It answers inline: output is the response as Relay returned it (re-sendable as is).",
   inputSchema: {
     model: z.string().describe("Exact model name from search_models / get_model, e.g. google/gemini-nano-banana-2.1."),
     input: z
@@ -106,9 +99,9 @@ const run_model = defineTool({
       signal: ctx.signal,
     });
     if (!isAccepted(res)) {
-      const r = endpoint === RESPONSES ? responsesOutput(res) : undefined;
-      const info = r && { endpoint, output_text: r.output_text };
-      return asyncAnswer(ctx, { status: "completed", id: {}, info, notes: [...notes, ...(r?.notes ?? [])], output: { body: r?.body ?? res, ...media } });
+      const responses = endpoint === RESPONSES;
+      if (responses && res.status === "incomplete") notes.push(INCOMPLETE_NOTE);
+      return asyncAnswer(ctx, { status: "completed", id: {}, info: responses ? { endpoint } : undefined, notes, output: { body: res, ...media } });
     }
 
     const id = { task_id: res.task_id };

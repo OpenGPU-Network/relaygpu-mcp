@@ -105,7 +105,7 @@ describe("get_model endpoint (0.1.9)", () => {
 });
 
 describe("run_model endpoint: responses (0.1.9)", () => {
-  it("one POST to the route the responses detail names; output_text once, output without that text", async () => {
+  it("one POST to the route the responses detail names; output is the response exactly as Relay returned it", async () => {
     const m = mockFetch([solDetail, responsesPost()]);
     const s = await connect({ fetch: m.fetch, tools: runTools });
     const r = await s.call("run_model", { model: SOL, endpoint: "responses", input: { input: "Explain TCP vs UDP in two sentences.", max_output_tokens: 1024 } });
@@ -116,16 +116,22 @@ describe("run_model endpoint: responses (0.1.9)", () => {
     expect(post.body).toEqual({ input: "Explain TCP vs UDP in two sentences.", max_output_tokens: 1024, model: SOL });
     expect(post.headers.get("x-api-key")).toBe("relay_sk_unit_test_key");
     const body = jsonOf(r);
-    expect(body).toMatchObject({ status: "completed", endpoint: "responses", output_text: ANSWER_TEXT.join("") });
-    // The text appears once in the whole answer.
+    expect(body).toEqual({ status: "completed", endpoint: "responses", output: RECORDED });
+    // The text appears once in the whole answer (no top-level copy), inside its message item.
     const all = textOf(r);
     for (const t of ANSWER_TEXT) expect(all.split(t).length - 1).toBe(1);
-    expect(body.output.output[2].content).toEqual([{ type: "output_text", annotations: [] }, { type: "output_text", annotations: [] }]);
-    // Everything else is the recorded value.
-    expect(body.output.output.slice(0, 2)).toEqual(RECORDED.output.slice(0, 2));
-    expect(body.output.usage).toEqual(RECORDED.usage);
-    expect(body.output.task_id).toBe(TASK);
-    expect(notesOf(r)).toContain("The message text is in output_text");
+    expect(body.output_text).toBeUndefined();
+    await s.close();
+  });
+
+  it("the output items re-send as is: the next turn's input carries them unchanged", async () => {
+    const m = mockFetch([solDetail, responsesPost()]);
+    const s = await connect({ fetch: m.fetch, tools: runTools });
+    const first = jsonOf(await s.call("run_model", { model: SOL, endpoint: "responses", input: { input: "Weather in Paris?" } }));
+    const history = [{ role: "user", content: "Weather in Paris?" }, ...first.output.output, { type: "function_call_output", call_id: "call_1", output: '{"temp_c":18}' }];
+    await s.call("run_model", { model: SOL, endpoint: "responses", input: { input: history } });
+    const sent = posts(m.calls, RESPONSES_ROUTE)[1].body as { input: unknown[] };
+    expect(sent.input.slice(1, 4)).toEqual(RECORDED.output);
     await s.close();
   });
 

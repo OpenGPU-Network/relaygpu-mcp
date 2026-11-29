@@ -35,7 +35,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",
-    "@relaygpu/client": "^0.1.2",
+    "@relaygpu/client": "^0.1.3",
     "zod": "^3.25.76"
   },
   "devDependencies": {

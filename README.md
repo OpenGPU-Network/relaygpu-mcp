@@ -142,15 +142,15 @@ Ready-to-copy files are in [`examples/`](examples/).
 
 ## Tools
 
-Tools marked *keyless* work without a credential on the local server. Keyless tools answer the public catalog; with a credential, `search_models`, `get_model`, `get_pricing`, `estimate_cost` and `run_model`'s model lookup answer your account's: the models your tier and grants can run appear and run. The others are billed or account tools and need one. A hosted server with OAuth on (see [Self-hosting](#self-hosting)) takes no request without a credential, keyless tools included.
+Tools marked *keyless* work without a credential on the local server. Keyless tools answer the public catalog; with a credential, `search_models`, `get_model`, `get_pricing`, `estimate_cost` and `run_model`'s model lookup answer your account's: the models your tier and grants can run appear and run. The others are billed or account tools and need one. Relay's hosted server, which has the "Connect Relay" sign-in on, takes no request without a credential, keyless tools included.
 
 | Tool | What it does | Example |
 |---|---|---|
 | `search_models` *keyless* | Find models by tag and/or text; `image-to-image` also lists every image model that takes an input image (`accepts: ["image"]`) | "Find a text-to-video model from Kling" → `{tag: "text-to-video", query: "kling"}` |
-| `get_model` *keyless* | Route, request schema, example, pricing and status of one model | `{model: "Qwen/qwen-image"}` |
+| `get_model` *keyless* | Route, request schema, example, pricing and status of one model | `{model: "black-forest-labs/FLUX-2-pro"}` |
 | `get_pricing` *keyless* | Prices (public; your account's with a credential) for one model or all of them, including the `media_storage` SKUs | `{model: "KlingTeam/v3-T2V"}` |
-| `estimate_cost` *keyless* | Estimate from the price list (public; your account's with a credential; not an invoice) | `{model: "KlingTeam/v3-T2V", usage: {duration_seconds: 5, quality_mode: "std"}}` |
-| `run_model` | Run any model by name and wait up to 45 s | `{model: "Qwen/qwen-image", input: {prompt: "a red fox", size: "512x512"}}` |
+| `estimate_cost` *keyless* | Estimate from the price list (public; your account's with a credential; not an invoice) | `{model: "KlingTeam/v3-T2V", usage: {duration_seconds: 5, quality_mode: "std", sound: false}}` |
+| `run_model` | Run any model by name and wait up to 45 s | `{model: "black-forest-labs/FLUX-2-pro", input: {prompt: "a red fox", width: 512, height: 512}}` |
 | `check_task` *keyless* | Poll a task (waits up to 30 s) | `{task_id: "direct:…", wait_seconds: 30}` |
 | `upload_file` | Host a file and get a URL for any `*_url` input (or an image editor's `image`), or a one-time upload slot for a local file on the hosted server | `{path: "./clip.mp4", retention: "relay1d"}` · `{slot: true}` |
 | `list_workflows` | List the workflow templates | "Which workflows can I run?" |
@@ -168,7 +168,7 @@ The hosted server cannot read files on your computer. How a local file reaches a
 | Client | Local file → model |
 |---|---|
 | Claude Code, Cursor, VS Code, Codex (hosted server) | `upload_file({slot: true})` returns a `curl` line; the agent runs it in your shell with the file's path (no key in the shell, single use, 10 minutes) and it prints the file's `url`; pass that `url` to `run_model` (for example as `image`). |
-| claude.ai, Claude Desktop, ChatGPT | `upload_file({slot: true})` returns a link: open the link in your browser, pick the photo, and paste the link the page shows back into the chat; the model passes it to `run_model`. No key leaves the chat, single use, 10 minutes. A public URL of the file works too. |
+| claude.ai, Claude Desktop | `upload_file({slot: true})` returns a link: open the link in your browser, pick the photo, and paste the link the page shows back into the chat; the model passes it to `run_model`. No key leaves the chat, single use, 10 minutes. A public URL of the file works too. |
 | Local server (stdio), any client | `upload_file({path: "./photo.png"})` uploads the file and returns its `url`. |
 
 Image editors: `search_models({tag: "image-to-image"})` lists every image model that takes an input image, each with `accepts: ["image"]`.
@@ -177,9 +177,9 @@ Image editors: `search_models({tag: "image-to-image"})` lists every image model 
 
 - **Auth.** On the local server, and on a hosted server without OAuth, `tools/list` and the keyless tools answer without a credential. A hosted server with OAuth on answers every `/mcp` request without a credential with `401` and `WWW-Authenticate: Bearer resource_metadata="…", scope="relay"`, which is how clients start the "Connect Relay" sign-in; `X-API-Key` and `Authorization: Bearer <relay key or dashboard JWT>` keep working there. A billed tool called without one returns a `MISSING_CREDENTIALS` tool error that names what to set: the `X-API-Key` header (hosted) or `RELAY_API_KEY` (stdio). Errors from Relay come back as tool errors that include the error class, `code`, `requestId` and the server's detail. Your key never appears in a tool result or a log line.
 - **Long tasks.** `run_model` waits up to 45 s (`wait_seconds`, 0–45). If the task is still running after that, it returns the `task_id` and the line "Do not resubmit: call check_task with this task_id". Every submit carries an `Idempotency-Key`, so a retry does not bill twice. Pass your own `idempotency_key` if your agent might send the same submit again. Since 0.1.7 every model whose input schema takes `async` (image, video, audio) is submitted as a task, so a long image run returns a `task_id`, never a 524; chat models still answer inline.
-- **Expiry.** Each result link comes with its expiry: "expires 1 h after completion unless store_output was set". To keep results longer, pass `store_output` with a `media_storage` SKU from `get_pricing` (for example `relay7d`). That SKU adds a per-file fee.
-- **Image links.** The image routes that answer base64 (Gemini, gpt-image, FLUX-2-pro) also answer Relay's own links (`urls`); the server returns those links in place of the base64, for 1 h or the `store_output` lifetime. A result that carries base64 without a Relay link is uploaded through `/v2/files` (at the `store_output` retention, else `relay1h`, free within the daily quota) and comes back as a URL and a `file_id`. Image content blocks are opt-in: pass `inline_images: true`, which applies to images of 1 MB or less.
-- **Uploads.** On stdio, `upload_file` streams a local `path` of up to 100 MB. The hosted server cannot read your disk: use `slot: true` (see [Local files](#local-files)), `base64` (up to 4 MB) or a public `url`. Retention defaults to `relay1h`.
+- **Expiry.** Each result link comes with its expiry: 1 h after completion by default, unless `store_output` was set. To keep results longer, pass `store_output` with a `media_storage` SKU from `get_pricing` (for example `relay7d`). That SKU adds a per-file fee.
+- **Image links.** The image routes that answer base64 (Gemini, gpt-image, FLUX-2-pro) also answer Relay's own links (`urls`); the server returns those links in place of the base64, for 1 h by default or the `store_output` lifetime. A result that carries base64 without a Relay link is uploaded through `/v2/files` (at the `store_output` retention, else `relay1h`, free within the daily quota for accounts that have topped up at least once or hold an active promo) and comes back as a URL and a `file_id`. Image content blocks are opt-in: pass `inline_images: true`, which applies to images of 1 MB or less.
+- **Uploads.** On stdio, `upload_file` streams a local `path` of up to 100 MB. The hosted server cannot read your disk: use `slot: true` (see [Local files](#local-files)), `base64` (up to 4 MB) or a public `url`. Retention defaults to `relay1h`, which is free for accounts that have topped up at least once or hold an active promo; otherwise top up your account first.
 
 ## Self-hosting
 
@@ -198,15 +198,7 @@ The server listens on `PORT` (default 2300) and calls Relay at `RELAY_BASE_URL`.
 
 ### OAuth ("Connect Relay")
 
-OAuth is on when both `OAUTH_ISSUER` and `MCP_RESOURCE_URL` are set; with either unset the server behaves as above (no metadata route, keyless tools answer without a credential). All three variables belong to the **MCP app** and are read once at start:
-
-| Variable | Prod | Staging (VPN) | Notes |
-|---|---|---|---|
-| `OAUTH_ISSUER` | `https://relaygpu.com` | `https://staging-back-c54ef4a.opengpu.network` | Relay's authorization server; the JWKS is read from `{issuer}/v2/oauth/jwks`, the exchange posts to `{issuer}/v2/oauth/token` |
-| `MCP_RESOURCE_URL` | `https://mcp.relaygpu.com/mcp` | `http://relay-mcp-staging.internal.opengpu.network/mcp` | This server's public `/mcp` URL: the access token's `aud` must equal it, and the metadata URL is its origin + `/.well-known/oauth-protected-resource` |
-| `OAUTH_MCP_CLIENT_SECRET` | secret | secret | The `relay-mcp` client's secret: the same value as **Relay's** `OAUTH_MCP_CLIENT_SECRET` in the same environment, never shared across environments. Without it every exchange fails (`503`) |
-
-A Bearer value that is a JWT issued by `OAUTH_ISSUER` is an access token: the server verifies it (ES256 against the issuer's JWKS, `aud`, `exp` with 60 s skew), exchanges it at Relay for a 5-minute Relay credential and keeps that credential in memory per token hash until 30 s before it expires. A bad, expired or revoked token gets `401` with `WWW-Authenticate: Bearer error="invalid_token", …`; an authorization server that cannot be reached gets `503`. Tokens, credentials and the secret are never logged.
+The "Connect Relay" sign-in is operated by Relay, on the hosted server at `https://mcp.relaygpu.com/mcp`. A self-hosted server runs without it: it takes an API key (`X-API-Key` or `Authorization: Bearer`), and keyless tools answer without a credential.
 
 Logs are JSON lines on stderr, `WARNING` and above by default (`LOG_LEVEL`). Without Docker, run `npm ci && npm run build && node dist/http.js`.
 

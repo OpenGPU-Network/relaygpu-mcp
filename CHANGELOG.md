@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.9 — 2026-11-29
+- `run_model` takes `endpoint: "responses"`: a chat model whose `get_model` `endpoints` lists `responses` runs on the OpenAI Responses API (`POST /v2/openai/v1/responses`, one sync call) and answers `{status, endpoint, output_text, output}` (`output` is the full response: output items, `usage`, `task_id`). Refused before any request: a model that does not list `responses` (and `endpoint: "chat_completions"` on a non-chat model), a retired model (`MODEL_RETIRED`), `store: true`, `previous_response_id`, `conversation`, `background: true`. `stream` and `async` in `input` are dropped with a note; `store_output` is ignored with a note; an `incomplete` answer carries a note. Without `endpoint` nothing changes.
+- `get_model` answers `endpoints` on every model (null for non-chat models) and notes the Responses route when the model has it; `get_model({model, endpoint: "responses"})` answers that route, its request schema (the fields Relay offers there) and a runnable example.
+- Requires `@relaygpu/client` 0.1.3.
+- README: the public page's 2026-11-26 fixes are now in the README (current model examples, `sound: false` in the Kling estimate, lifetimes "1 h by default", free `relay1h` only for accounts that have topped up or hold an active promo, no ChatGPT row in Local files, the OAuth sign-in described as offered on Relay's hosted server only, without self-host wiring); a Responses API note.
+
 ## 0.1.8 — 2026-10-24
 - `search_models`, `get_model`, `get_pricing`, `estimate_cost` and `run_model`'s model lookup run as the caller's account when the connection carries a credential: models the account is granted beyond the public list appear in searches and pricing, answer `get_model`, and run. Without a credential they answer the public catalog as before. Task and workflow-run polls, `list_workflows` and docs stay keyless.
 - The hosted server builds the caller's client per request, so a keyed lookup is one read per call and no cache is shared between credentials; the stdio server's one client caches as before.

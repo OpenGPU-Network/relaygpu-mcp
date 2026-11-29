@@ -19,10 +19,9 @@ Two roads; pick the first unless the user asks for a local server:
 1. Custom connector: Settings → Connectors → Add custom connector → URL `https://mcp.relaygpu.com/mcp` → Connect → Allow in the browser.
 2. Bundle: download `https://github.com/OpenGPU-Network/relaygpu-mcp/releases/latest/download/relay.mcpb`, open it with Claude Desktop, paste a Relay API key when asked (this road uses a key, not sign-in).
 
-## claude.ai and ChatGPT (human steps, no commands)
+## claude.ai (human steps, no commands)
 
 claude.ai: Customize → Connectors → Add custom connector → `https://mcp.relaygpu.com/mcp` → Connect → Allow.
-ChatGPT: Settings → Connectors → Create → MCP server URL `https://mcp.relaygpu.com/mcp` → OAuth → Allow.
 
 ## Codex CLI
 
@@ -75,4 +74,4 @@ After sign-in, call the `get_model` tool with `google/gemini-nano-banana-2.1`. A
 
 ## Local files
 
-The hosted server cannot read the user's disk. To send a local file: call `upload_file` with `slot: true`, run the returned `curl` line in the shell (Claude Code, Codex, Cursor, VS Code: you can run it yourself), and pass the printed link to `run_model`. In claude.ai, Claude Desktop (connector) and ChatGPT, ask the user to open the link in a browser, pick the file and paste the link back.
+The hosted server cannot read the user's disk. To send a local file: call `upload_file` with `slot: true`, run the returned `curl` line in the shell (Claude Code, Codex, Cursor, VS Code: you can run it yourself), and pass the printed link to `run_model`. In claude.ai and Claude Desktop (connector), ask the user to open the link in a browser, pick the file and paste the link back.

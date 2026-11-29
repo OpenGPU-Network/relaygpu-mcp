@@ -1,9 +1,22 @@
 // run_model (one submit, bounded wait, task_id past the window) and check_task (keyless poll).
 import { z } from "zod";
-import { isAccepted, type TaskStatus } from "@relaygpu/client";
-import { defineTool, type ToolDef } from "../context.js";
+import { isAccepted, type ModelDetail, type TaskStatus } from "@relaygpu/client";
+import { defineTool, errorResult, jsonResult, type ToolContext, type ToolDef } from "../context.js";
 import type { Store } from "../media.js";
 import { MODE_SENTENCE, schemaProps } from "./catalog.js";
+import {
+  CHAT,
+  INCOMPLETE_NOTE,
+  RESPONSES,
+  RESPONSES_ASYNC_NOTE,
+  RESPONSES_PATH,
+  STORE_NOTE,
+  STREAM_NOTE,
+  endpointRefusal,
+  outputText,
+  retiredError,
+  statelessRefusal,
+} from "./responses.js";
 import { CHECK_WAIT_MAX_S, RUN_WAIT_MAX_S, asyncAnswer, doNotResubmit, failedError, stillRunning, waitOrCurrent, waitSecondsArg } from "./pending.js";
 
 export const DO_NOT_RESUBMIT = doNotResubmit("check_task");
@@ -29,6 +42,26 @@ export function submitBody(input: Record<string, unknown>, asyncRoute: boolean):
   return { body, notes };
 }
 
+/** run_model on the Responses route (the model serves it): one sync POST, refused locally first where Relay would refuse it. */
+async function runResponses(ctx: ToolContext, model: string, detail: ModelDetail, input: Record<string, unknown>, storeOutput?: string) {
+  if (detail.status === "retired") throw retiredError(model);
+  const refusal = statelessRefusal(input);
+  if (refusal) return errorResult(`${refusal} Nothing was sent.`);
+  const { body, notes } = submitBody(input, false);
+  if (body.stream !== undefined) {
+    if (body.stream) notes.push(STREAM_NOTE);
+    delete body.stream;
+  }
+  if (body.async !== undefined) {
+    notes.push(RESPONSES_ASYNC_NOTE);
+    delete body.async;
+  }
+  if (storeOutput && storeOutput !== "provider") notes.push(STORE_NOTE);
+  const res = await ctx.client().request<Record<string, unknown>>("POST", RESPONSES_PATH, { ...body, model }, { signal: ctx.signal });
+  if (res?.status === "incomplete") notes.push(INCOMPLETE_NOTE);
+  return jsonResult({ status: "completed", endpoint: RESPONSES, output_text: outputText(res), output: res }, notes);
+}
+
 const inlineImagesArg = z
   .boolean()
   .optional()
@@ -41,8 +74,12 @@ const run_model = defineTool({
     "Runs any Relay model by name (billed to your key). input follows get_model's request_schema (request_example " +
     "runs as is). Every model whose schema takes async (image, video, audio) is submitted as a task: it waits up to " +
     `${RUN_WAIT_MAX_S} s, past that it returns a task_id — do not resubmit, call check_task. Chat models answer inline. ` +
-    "Result links expire 1 h after completion unless store_output names a media_storage SKU from get_pricing. Pass an " +
-    "idempotency_key if you may retry the same submit.",
+    "Result links expire 1 h after completion (by default) unless store_output names a media_storage SKU from get_pricing. " +
+    "Pass an idempotency_key if you may retry the same submit. endpoint: responses runs a model whose get_model endpoints " +
+    "lists responses on the OpenAI Responses API (input per get_model(model, endpoint: responses)); it is stateless " +
+    "(send the whole conversation in input each turn; store: true, previous_response_id, conversation and background are " +
+    "refused), direct mode only, function tools only, include takes only reasoning.encrypted_content, and it answers " +
+    "inline with output_text beside the full response.",
   inputSchema: {
     model: z.string().describe("Exact model name from search_models / get_model, e.g. google/gemini-nano-banana-2.1."),
     input: z
@@ -65,13 +102,23 @@ const run_model = defineTool({
           "with 422 IDEMPOTENCY_KEY_REUSED.",
       ),
     inline_images: inlineImagesArg,
+    endpoint: z
+      .enum([CHAT, RESPONSES])
+      .optional()
+      .describe(
+        "responses: run on the OpenAI Responses API (a model whose get_model endpoints lists it; refused otherwise, before any " +
+          "call). Omit for the model's own route (chat_completions for chat models).",
+      ),
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   billed: true,
-  async handler({ model, input, store_output, wait_seconds, idempotency_key, inline_images }, ctx) {
+  async handler({ model, input, store_output, wait_seconds, idempotency_key, inline_images, endpoint }, ctx) {
     const deadline = Date.now() + wait_seconds * 1000;
     // Unknown → ModelNotFoundError here; retired → the SDK's ModelRetiredError from client.run. Both before any POST.
     const detail = await ctx.reader.models.get(model);
+    const refusal = endpoint ? endpointRefusal(model, detail, endpoint) : null;
+    if (refusal) return errorResult(`${refusal} Nothing was sent.`);
+    if (endpoint === RESPONSES) return runResponses(ctx, model, detail, input, store_output);
     const forward = Boolean(store_output) && detail.store_output_supported === true;
     const sku = store_output && store_output !== "provider" ? store_output : undefined;
     const store: Store = !sku ? "none" : forward ? "applied" : "unsupported";

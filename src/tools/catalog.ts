@@ -3,16 +3,7 @@
 import { z } from "zod";
 import type { ModelRow, UsageInput } from "@relaygpu/client";
 import { defineTool, errorResult, jsonResult, type ToolContext, type ToolDef } from "../context.js";
-import {
-  CHAT,
-  RESPONSES,
-  RESPONSES_ENDPOINT,
-  RESPONSES_REQUEST_SCHEMA,
-  RESPONSES_RESPONSE_SCHEMA_URL,
-  endpointRefusal,
-  responsesExample,
-  servesResponses,
-} from "./responses.js";
+import { endpointArg, servesResponses } from "./responses.js";
 
 const SEARCH_CAP = 50;
 const READ_ONLY = { readOnlyHint: true, idempotentHint: true, openWorldHint: true } as const;
@@ -114,26 +105,17 @@ const get_model = defineTool({
     "call run_model with an input shaped like request_example (and the same endpoint).",
   inputSchema: {
     model: z.string().describe("Exact model name from search_models, e.g. google/gemini-nano-banana-2.1."),
-    endpoint: z
-      .enum([CHAT, RESPONSES])
-      .optional()
-      .describe("responses: the Responses API route's schema and example (a model whose endpoints lists it). Omit for the model's own route."),
+    endpoint: endpointArg(
+      "responses: that route, its request_schema and request_example (a model whose endpoints lists it; Relay refuses any other). Omit for the model's own route.",
+    ),
   },
   annotations: READ_ONLY,
   async handler({ model, endpoint }, ctx) {
-    const d = await ctx.reader.models.get(model);
-    const refusal = endpoint ? endpointRefusal(model, d, endpoint) : null;
-    if (refusal) return errorResult(refusal);
-    const responses = endpoint === RESPONSES && d.status !== "retired";
+    const d = await ctx.reader.models.get(model, { endpoint });
     const notes =
       d.status === "retired"
         ? ["This model is retired: run_model refuses it. Use search_models to pick another."]
-        : responses
-          ? [
-              "Next: run_model(model, input, endpoint: responses) with input following request_schema (request_example runs as is). " +
-                "Stateless: send the whole conversation in input each turn; to keep reasoning, include reasoning.encrypted_content and pass the reasoning items back.",
-            ]
-          : ["Next: run_model(model, input) with input following request_schema (request_example runs as is)."];
+        : [`Next: run_model(model, input${endpoint ? `, endpoint: ${endpoint}` : ""}) with input following request_schema (request_example runs as is).`];
     if (!endpoint && d.status !== "retired" && servesResponses(d)) {
       notes.push("Also served on the OpenAI Responses API: get_model(model, endpoint: responses) for its schema, then run_model with endpoint: responses.");
     }
@@ -144,14 +126,14 @@ const get_model = defineTool({
         tag: d.tag ?? null,
         status: d.status,
         available: d.available,
-        endpoint: responses ? RESPONSES_ENDPOINT : d.endpoint,
+        endpoint: d.endpoint,
         endpoints: d.endpoints ?? null,
-        store_output_supported: responses ? false : d.store_output_supported,
+        store_output_supported: d.store_output_supported,
         restricted_tiers: d.restricted_tiers,
         pricing: d.pricing,
-        request_schema: responses ? RESPONSES_REQUEST_SCHEMA : d.request_schema,
-        request_example: responses ? responsesExample(d.name) : d.request_example,
-        response_schema_url: responses ? RESPONSES_RESPONSE_SCHEMA_URL : d.response_schema_url,
+        request_schema: d.request_schema,
+        request_example: d.request_example,
+        response_schema_url: d.response_schema_url,
       },
       notes,
     );

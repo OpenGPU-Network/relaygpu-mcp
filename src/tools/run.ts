@@ -1,22 +1,10 @@
 // run_model (one submit, bounded wait, task_id past the window) and check_task (keyless poll).
 import { z } from "zod";
-import { isAccepted, type ModelDetail, type TaskStatus } from "@relaygpu/client";
-import { defineTool, errorResult, jsonResult, type ToolContext, type ToolDef } from "../context.js";
+import { isAccepted, outputText, type ResponsesResponse, type TaskStatus } from "@relaygpu/client";
+import { defineTool, type ToolDef } from "../context.js";
 import type { Store } from "../media.js";
 import { MODE_SENTENCE, schemaProps } from "./catalog.js";
-import {
-  CHAT,
-  INCOMPLETE_NOTE,
-  RESPONSES,
-  RESPONSES_ASYNC_NOTE,
-  RESPONSES_PATH,
-  STORE_NOTE,
-  STREAM_NOTE,
-  endpointRefusal,
-  outputText,
-  retiredError,
-  statelessRefusal,
-} from "./responses.js";
+import { INCOMPLETE_NOTE, RESPONSES, TEXT_NOTE, endpointArg, withoutOutputText } from "./responses.js";
 import { CHECK_WAIT_MAX_S, RUN_WAIT_MAX_S, asyncAnswer, doNotResubmit, failedError, stillRunning, waitOrCurrent, waitSecondsArg } from "./pending.js";
 
 export const DO_NOT_RESUBMIT = doNotResubmit("check_task");
@@ -28,13 +16,15 @@ const takesAsync = (schema: unknown) => schemaProps(schema).includes("async");
 /** Fields run_model owns: a copy inside `input` is dropped (store_output, model) or set (async), with a note. */
 export const DROPPED_NOTE = (field: string) => `input.${field} was dropped: pass ${field} as run_model's own argument.`;
 export const ASYNC_NOTE = "input.async was replaced by async: true: run_model submits every model that takes async as a task.";
+export const STREAM_NOTE = "input.stream was dropped: run_model answers the whole response at once.";
 
-/** The body run_model submits: `async: true` where the route takes it (D1), never a store_output/model copy. */
+/** The body run_model submits: `async: true` where the route takes it (D1), never a store_output/model copy, never `stream: true`. */
 export function submitBody(input: Record<string, unknown>, asyncRoute: boolean): { body: Record<string, unknown>; notes: string[] } {
-  const { store_output, model, ...body } = input;
+  const { store_output, model, stream, ...body } = input;
   const notes: string[] = [];
   if (store_output !== undefined) notes.push(DROPPED_NOTE("store_output"));
   if (model !== undefined) notes.push(DROPPED_NOTE("model"));
+  if (stream) notes.push(STREAM_NOTE);
   if (asyncRoute) {
     if (body.async !== undefined && body.async !== true) notes.push(ASYNC_NOTE);
     body.async = true;
@@ -42,24 +32,11 @@ export function submitBody(input: Record<string, unknown>, asyncRoute: boolean):
   return { body, notes };
 }
 
-/** run_model on the Responses route (the model serves it): one sync POST, refused locally first where Relay would refuse it. */
-async function runResponses(ctx: ToolContext, model: string, detail: ModelDetail, input: Record<string, unknown>, storeOutput?: string) {
-  if (detail.status === "retired") throw retiredError(model);
-  const refusal = statelessRefusal(input);
-  if (refusal) return errorResult(`${refusal} Nothing was sent.`);
-  const { body, notes } = submitBody(input, false);
-  if (body.stream !== undefined) {
-    if (body.stream) notes.push(STREAM_NOTE);
-    delete body.stream;
-  }
-  if (body.async !== undefined) {
-    notes.push(RESPONSES_ASYNC_NOTE);
-    delete body.async;
-  }
-  if (storeOutput && storeOutput !== "provider") notes.push(STORE_NOTE);
-  const res = await ctx.client().request<Record<string, unknown>>("POST", RESPONSES_PATH, { ...body, model }, { signal: ctx.signal });
-  if (res?.status === "incomplete") notes.push(INCOMPLETE_NOTE);
-  return jsonResult({ status: "completed", endpoint: RESPONSES, output_text: outputText(res), output: res }, notes);
+/** A Responses answer: its text once, as `output_text`, and the object without that text (every other field untouched). */
+function responsesOutput(res: Record<string, unknown>) {
+  const notes = [TEXT_NOTE];
+  if (res.status === "incomplete") notes.push(INCOMPLETE_NOTE);
+  return { body: withoutOutputText(res), output_text: outputText(res as ResponsesResponse), notes };
 }
 
 const inlineImagesArg = z
@@ -76,10 +53,10 @@ const run_model = defineTool({
     `${RUN_WAIT_MAX_S} s, past that it returns a task_id — do not resubmit, call check_task. Chat models answer inline. ` +
     "Result links expire 1 h after completion (by default) unless store_output names a media_storage SKU from get_pricing. " +
     "Pass an idempotency_key if you may retry the same submit. endpoint: responses runs a model whose get_model endpoints " +
-    "lists responses on the OpenAI Responses API (input per get_model(model, endpoint: responses)); it is stateless " +
-    "(send the whole conversation in input each turn; store: true, previous_response_id, conversation and background are " +
-    "refused), direct mode only, function tools only, include takes only reasoning.encrypted_content, and it answers " +
-    "inline with output_text beside the full response.",
+    "lists responses on the OpenAI Responses API (input per get_model(model, endpoint: responses)). It is stateless: send " +
+    "the whole conversation in input each turn; Relay refuses store: true, previous_response_id, conversation, background, " +
+    "tools other than function and include values other than reasoning.encrypted_content with 422 before anything runs; " +
+    "direct mode only. It answers inline: output_text, and output without that text.",
   inputSchema: {
     model: z.string().describe("Exact model name from search_models / get_model, e.g. google/gemini-nano-banana-2.1."),
     input: z
@@ -102,23 +79,18 @@ const run_model = defineTool({
           "with 422 IDEMPOTENCY_KEY_REUSED.",
       ),
     inline_images: inlineImagesArg,
-    endpoint: z
-      .enum([CHAT, RESPONSES])
-      .optional()
-      .describe(
-        "responses: run on the OpenAI Responses API (a model whose get_model endpoints lists it; refused otherwise, before any " +
-          "call). Omit for the model's own route (chat_completions for chat models).",
-      ),
+    endpoint: endpointArg(
+      "responses: run a chat model on the OpenAI Responses API (one its get_model endpoints lists; Relay refuses any other " +
+        "before anything runs). Omit for the model's own route.",
+    ),
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   billed: true,
   async handler({ model, input, store_output, wait_seconds, idempotency_key, inline_images, endpoint }, ctx) {
     const deadline = Date.now() + wait_seconds * 1000;
-    // Unknown → ModelNotFoundError here; retired → the SDK's ModelRetiredError from client.run. Both before any POST.
-    const detail = await ctx.reader.models.get(model);
-    const refusal = endpoint ? endpointRefusal(model, detail, endpoint) : null;
-    if (refusal) return errorResult(`${refusal} Nothing was sent.`);
-    if (endpoint === RESPONSES) return runResponses(ctx, model, detail, input, store_output);
+    // Unknown model, or an endpoint it does not list → Relay's error here; retired → the SDK's ModelRetiredError from
+    // client.run. All before any POST.
+    const detail = await ctx.reader.models.get(model, { endpoint });
     const forward = Boolean(store_output) && detail.store_output_supported === true;
     const sku = store_output && store_output !== "provider" ? store_output : undefined;
     const store: Store = !sku ? "none" : forward ? "applied" : "unsupported";
@@ -130,9 +102,14 @@ const run_model = defineTool({
       wait: false,
       storeOutput: forward ? store_output : undefined,
       idempotencyKey: idempotency_key,
+      endpoint,
       signal: ctx.signal,
     });
-    if (!isAccepted(res)) return asyncAnswer(ctx, { status: "completed", id: {}, notes, output: { body: res, ...media } });
+    if (!isAccepted(res)) {
+      const r = endpoint === RESPONSES ? responsesOutput(res) : undefined;
+      const info = r && { endpoint, output_text: r.output_text };
+      return asyncAnswer(ctx, { status: "completed", id: {}, info, notes: [...notes, ...(r?.notes ?? [])], output: { body: r?.body ?? res, ...media } });
+    }
 
     const id = { task_id: res.task_id };
     const pending = (task?: TaskStatus) =>

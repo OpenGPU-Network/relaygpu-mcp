@@ -1,32 +1,47 @@
-// 0.1.9: run_model / get_model on the OpenAI Responses API (endpoint: "responses"), recorded Relay answers.
+// 0.1.9: get_model / run_model `endpoint` (the OpenAI Responses API), per Relay's `GET /v2/models/{model}?endpoint=`
+// contract: the detail describes the asked endpoint, an unlisted one is refused by Relay. Recorded/mocked answers.
 import { describe, expect, it } from "vitest";
 import { runTools } from "../../src/tools/run.js";
 import { catalogTools } from "../../src/tools/catalog.js";
-import { RESPONSES_PATH, RESPONSES_REQUEST_SCHEMA, outputText } from "../../src/tools/responses.js";
-import { apiError, connect, mockFetch, posts, textOf, type Route } from "../helpers/harness.js";
-import { QWEN, jsonOf, modelDetail, modelPath, notesOf } from "../fixtures/relay.js";
+import { apiError, connect, mockFetch, posts, textOf, type RecordedCall, type Route } from "../helpers/harness.js";
+import { CHAT_ROUTE, QWEN, b64, chatModelDetail, jsonOf, modelDetail, modelPath, notesOf, pngBytes } from "../fixtures/relay.js";
 
 const SOL = "openai/gpt-6.1-sol";
 const CHAT_ONLY = "Qwen/Qwen3.5-397B-A17B-FP8";
-const CHAT_ROUTE = "/v2/openai/v1/chat/completions";
+const RESPONSES_ROUTE = "/v2/openai/v1/responses";
 const TASK = "direct:0c1d2e3f-0000-4000-8000-000000000009";
+const BOTH = ["chat_completions", "responses"];
 
-const chatDetail = (name: string, endpoints: string[]) =>
-  modelDetail(name, {
-    tag: "text-to-text",
-    sources: ["openai"],
-    endpoints,
-    store_output_supported: false,
-    request_schema: { type: "object", required: ["model", "messages"], properties: { model: { type: "string" }, messages: { type: "array" } } },
-    request_example: { model: name, messages: [{ role: "user", content: "Hello" }] },
-    pricing: [{ mode: "direct", model: `openai.${name}`, billing_type: "per_token", per_1m_input_tokens: 1.25, per_1m_output_tokens: 10 }],
-    endpoint: { path: CHAT_ROUTE, operation_id: "openai_chat_completions", streams: true },
+/** The detail Relay answers for `?endpoint=responses`: every route-derived field is the Responses route's. */
+const responsesDetail = (name: string) =>
+  chatModelDetail(name, {
+    endpoints: BOTH,
+    endpoint: { path: RESPONSES_ROUTE, operation_id: "openai_responses" },
+    request_schema: { type: "object", required: ["model", "input"], properties: { model: { type: "string" }, input: {}, max_output_tokens: { type: "integer" } } },
+    request_example: { model: name, input: "Explain TCP vs UDP in two sentences.", max_output_tokens: 1024 },
+    response_schema_url: "https://relay.test/v2/openapi-public.json#/components/schemas/OpenAIResponsesResponse",
+    result_field: "output",
   });
 
-const solDetail: Route = { method: "GET", path: modelPath(SOL), reply: { json: chatDetail(SOL, ["chat_completions", "responses"]) } };
-const chatOnlyDetail: Route = { method: "GET", path: modelPath(CHAT_ONLY), reply: { json: chatDetail(CHAT_ONLY, ["chat_completions"]) } };
-const imageDetail: Route = { method: "GET", path: modelPath(QWEN), reply: { json: modelDetail(QWEN) } };
+const unlisted = (name: string) => apiError(422, "VALIDATION_ERROR", `${name} does not serve the responses endpoint; its endpoints: chat_completions`);
 
+/** GET /v2/models/{name}[?endpoint=]: the asked endpoint's detail, or Relay's refusal when the model does not list it. */
+const detailRoute = (name: string, endpoints: string[] | null): Route => ({
+  method: "GET",
+  path: modelPath(name),
+  reply: (c: RecordedCall) => {
+    const asked = c.query.get("endpoint");
+    if (!asked) return { json: endpoints ? chatModelDetail(name, { endpoints }) : modelDetail(name) };
+    if (!endpoints?.includes(asked)) return unlisted(name);
+    return { json: asked === "responses" ? responsesDetail(name) : chatModelDetail(name, { endpoints }) };
+  },
+});
+const solDetail = detailRoute(SOL, BOTH);
+const queriesOf = (calls: RecordedCall[]) => calls.filter((c) => c.method === "GET").map((c) => c.query.get("endpoint"));
+
+/** An encrypted reasoning item whose bytes sniff as a PNG: the media pass must still leave it alone. */
+const ENCRYPTED = b64(pngBytes(600));
+const ANSWER_TEXT = ["TCP is reliable and ordered. ", "UDP is fast and connectionless."];
 /** A Responses answer as Relay returns it (provider body + task_id + mode). */
 const RECORDED = {
   id: "resp_0a1b2c",
@@ -35,57 +50,54 @@ const RECORDED = {
   model: SOL,
   status: "completed",
   output: [
-    { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "gAAAAABpZ0x1" + "A".repeat(400) },
-    { type: "message", id: "msg_1", role: "assistant", content: [{ type: "output_text", text: "TCP is reliable and ordered. ", annotations: [] }, { type: "output_text", text: "UDP is fast and connectionless.", annotations: [] }] },
+    { type: "reasoning", id: "rs_1", summary: [], encrypted_content: ENCRYPTED },
+    { type: "function_call", id: "fc_1", call_id: "call_1", name: "get_weather", arguments: '{"city":"Paris"}' },
+    { type: "message", id: "msg_1", role: "assistant", content: ANSWER_TEXT.map((text) => ({ type: "output_text", text, annotations: [] })) },
   ],
   usage: { input_tokens: 14, output_tokens: 120, total_tokens: 134, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 96 } },
   task_id: TASK,
   mode: "direct",
 };
-const responsesRoute = (reply: Route["reply"] = { json: RECORDED }): Route => ({ method: "POST", path: RESPONSES_PATH, reply });
+const responsesPost = (reply: Route["reply"] = { json: RECORDED }): Route => ({ method: "POST", path: RESPONSES_ROUTE, reply });
 
 describe("get_model endpoint (0.1.9)", () => {
-  it("lists endpoints and points at the Responses route when the model has it", async () => {
+  it("without endpoint: the primary route, endpoints listed, a note pointing at the Responses route", async () => {
     const m = mockFetch([solDetail]);
     const s = await connect({ fetch: m.fetch, tools: catalogTools, credential: null });
     const r = await s.call("get_model", { model: SOL });
     expect(r.isError).toBeFalsy();
     const body = jsonOf(r);
-    expect(body.endpoints).toEqual(["chat_completions", "responses"]);
+    expect(body.endpoints).toEqual(BOTH);
     expect(body.endpoint.path).toBe(CHAT_ROUTE);
-    expect(body.request_example).toEqual({ model: SOL, messages: [{ role: "user", content: "Hello" }] });
     expect(notesOf(r)).toContain("get_model(model, endpoint: responses)");
+    expect(queriesOf(m.calls)).toEqual([null]);
     await s.close();
   });
 
-  it("endpoint: responses answers that route, its request schema and a runnable example", async () => {
+  it("endpoint: responses is passed to Relay and the answer is the detail Relay returns for it", async () => {
     const m = mockFetch([solDetail]);
     const s = await connect({ fetch: m.fetch, tools: catalogTools, credential: null });
     const r = await s.call("get_model", { model: SOL, endpoint: "responses" });
     expect(r.isError).toBeFalsy();
+    expect(queriesOf(m.calls)).toEqual(["responses"]);
     const body = jsonOf(r);
-    expect(body.endpoint).toMatchObject({ method: "POST", path: RESPONSES_PATH, async_default: false });
-    expect(body.request_schema).toEqual(RESPONSES_REQUEST_SCHEMA);
-    for (const refused of ["previous_response_id", "conversation", "store", "background", "stream_options", "stream"]) {
-      expect(body.request_schema.properties[refused]).toBeUndefined();
-    }
-    expect(body.request_example).toEqual({ model: SOL, input: "Explain TCP vs UDP in two sentences.", max_output_tokens: 1024 });
-    expect(body.response_schema_url).toContain("OpenAIResponsesResponse");
-    expect(body.pricing[0].billing_type).toBe("per_token");
+    const want = responsesDetail(SOL);
+    expect(body.endpoint).toEqual(want.endpoint);
+    expect(body.request_schema).toEqual(want.request_schema);
+    expect(body.request_example).toEqual(want.request_example);
+    expect(body.response_schema_url).toBe(want.response_schema_url);
     expect(notesOf(r)).toContain("run_model(model, input, endpoint: responses)");
-    expect(notesOf(r)).toContain("Stateless");
+    expect(notesOf(r)).not.toContain("Also served on");
     await s.close();
   });
 
-  it("endpoint: responses on a chat-only model or an image model is refused, naming what it has", async () => {
-    const m = mockFetch([chatOnlyDetail, imageDetail]);
+  it("an endpoint the model does not list: Relay's refusal comes back as the tool error", async () => {
+    const m = mockFetch([detailRoute(CHAT_ONLY, ["chat_completions"]), detailRoute(QWEN, null)]);
     const s = await connect({ fetch: m.fetch, tools: catalogTools, credential: null });
     let r = await s.call("get_model", { model: CHAT_ONLY, endpoint: "responses" });
     expect(r.isError).toBe(true);
-    expect(textOf(r)).toBe(`${CHAT_ONLY} is not served on responses: its endpoints are chat_completions. Omit endpoint to use its route, ${CHAT_ROUTE}.`);
-    r = await s.call("get_model", { model: QWEN, endpoint: "responses" });
-    expect(r.isError).toBe(true);
-    expect(textOf(r)).toContain("is not a chat model");
+    expect(textOf(r)).toContain("code: VALIDATION_ERROR");
+    expect(textOf(r)).toContain("does not serve the responses endpoint");
     r = await s.call("get_model", { model: QWEN });
     expect(jsonOf(r).endpoints).toBeNull();
     await s.close();
@@ -93,106 +105,95 @@ describe("get_model endpoint (0.1.9)", () => {
 });
 
 describe("run_model endpoint: responses (0.1.9)", () => {
-  it("one POST to the Responses route with model in the body; output_text, usage and the full response come back", async () => {
-    const m = mockFetch([solDetail, responsesRoute()]);
+  it("one POST to the route the responses detail names; output_text once, output without that text", async () => {
+    const m = mockFetch([solDetail, responsesPost()]);
     const s = await connect({ fetch: m.fetch, tools: runTools });
     const r = await s.call("run_model", { model: SOL, endpoint: "responses", input: { input: "Explain TCP vs UDP in two sentences.", max_output_tokens: 1024 } });
     expect(r.isError).toBeFalsy();
+    expect(queriesOf(m.calls).every((q) => q === "responses")).toBe(true);
     expect(posts(m.calls)).toHaveLength(1);
-    expect(posts(m.calls, CHAT_ROUTE)).toHaveLength(0);
-    const post = posts(m.calls, RESPONSES_PATH)[0];
+    const post = posts(m.calls, RESPONSES_ROUTE)[0];
     expect(post.body).toEqual({ input: "Explain TCP vs UDP in two sentences.", max_output_tokens: 1024, model: SOL });
     expect(post.headers.get("x-api-key")).toBe("relay_sk_unit_test_key");
     const body = jsonOf(r);
-    expect(body.status).toBe("completed");
-    expect(body.endpoint).toBe("responses");
-    expect(body.output_text).toBe("TCP is reliable and ordered. UDP is fast and connectionless.");
+    expect(body).toMatchObject({ status: "completed", endpoint: "responses", output_text: ANSWER_TEXT.join("") });
+    // The text appears once in the whole answer.
+    const all = textOf(r);
+    for (const t of ANSWER_TEXT) expect(all.split(t).length - 1).toBe(1);
+    expect(body.output.output[2].content).toEqual([{ type: "output_text", annotations: [] }, { type: "output_text", annotations: [] }]);
+    // Everything else is the recorded value.
+    expect(body.output.output.slice(0, 2)).toEqual(RECORDED.output.slice(0, 2));
     expect(body.output.usage).toEqual(RECORDED.usage);
-    // The reasoning item comes back byte for byte (an agent passes it back in input), never re-hosted as media.
-    expect(body.output.output[0].encrypted_content).toBe(RECORDED.output[0].encrypted_content);
     expect(body.output.task_id).toBe(TASK);
+    expect(notesOf(r)).toContain("The message text is in output_text");
     await s.close();
   });
 
-  it("without endpoint a two-endpoint model still runs on chat completions", async () => {
-    const m = mockFetch([solDetail, { method: "POST", path: CHAT_ROUTE, reply: { json: { id: "c1", choices: [{ message: { role: "assistant", content: "hi" } }] } } }]);
+  it("the encrypted reasoning item is byte-exact even when its bytes sniff as media: nothing re-hosted, no link", async () => {
+    const m = mockFetch([solDetail, responsesPost()]);
+    const s = await connect({ fetch: m.fetch, tools: runTools });
+    const r = await s.call("run_model", { model: SOL, endpoint: "responses", input: { input: "hi", include: ["reasoning.encrypted_content"] } });
+    expect(jsonOf(r).output.output[0].encrypted_content).toBe(ENCRYPTED);
+    expect(jsonOf(r).rehosted).toBeUndefined();
+    expect(posts(m.calls, "/v2/files")).toHaveLength(0);
+    expect(posts(m.calls)).toHaveLength(1);
+    await s.close();
+  });
+
+  it("without endpoint a two-endpoint model still runs on chat completions, text not removed", async () => {
+    const chat = { id: "c1", choices: [{ message: { role: "assistant", content: "hi there" } }] };
+    const m = mockFetch([solDetail, { method: "POST", path: CHAT_ROUTE, reply: { json: chat } }]);
     const s = await connect({ fetch: m.fetch, tools: runTools });
     const r = await s.call("run_model", { model: SOL, input: { messages: [{ role: "user", content: "hi" }] } });
     expect(r.isError).toBeFalsy();
+    expect(queriesOf(m.calls).every((q) => q === null)).toBe(true);
     expect(posts(m.calls, CHAT_ROUTE)).toHaveLength(1);
-    expect(posts(m.calls, RESPONSES_PATH)).toHaveLength(0);
+    expect(posts(m.calls, RESPONSES_ROUTE)).toHaveLength(0);
+    expect(jsonOf(r)).toEqual({ status: "completed", output: chat });
     await s.close();
   });
 
-  it("a model without the Responses route is refused before any POST", async () => {
-    const m = mockFetch([chatOnlyDetail, imageDetail, responsesRoute()]);
+  it("an endpoint the model does not list: Relay refuses the lookup, zero POSTs", async () => {
+    const m = mockFetch([detailRoute(CHAT_ONLY, ["chat_completions"]), responsesPost()]);
     const s = await connect({ fetch: m.fetch, tools: runTools });
-    let r = await s.call("run_model", { model: CHAT_ONLY, endpoint: "responses", input: { input: "hi" } });
-    expect(r.isError).toBe(true);
-    expect(textOf(r)).toContain("is not served on responses: its endpoints are chat_completions");
-    expect(textOf(r)).toContain("Nothing was sent.");
-    r = await s.call("run_model", { model: QWEN, endpoint: "chat_completions", input: { prompt: "x" } });
-    expect(r.isError).toBe(true);
-    expect(textOf(r)).toContain("is not a chat model");
-    expect(posts(m.calls)).toHaveLength(0);
-    await s.close();
-  });
-
-  it("stateful fields and background are refused before any POST", async () => {
-    const m = mockFetch([solDetail, responsesRoute()]);
-    const s = await connect({ fetch: m.fetch, tools: runTools });
-    for (const extra of [{ previous_response_id: "resp_x" }, { conversation: "conv_1" }, { store: true }, { background: true }]) {
-      const r = await s.call("run_model", { model: SOL, endpoint: "responses", input: { input: "hi", ...extra } });
-      expect(r.isError).toBe(true);
-      expect(textOf(r)).toContain("Nothing was sent.");
-    }
-    expect(posts(m.calls)).toHaveLength(0);
-    await s.close();
-  });
-
-  it("stream, async and store_output are dropped with notes; store: false is sent as is", async () => {
-    const m = mockFetch([solDetail, responsesRoute()]);
-    const s = await connect({ fetch: m.fetch, tools: runTools });
-    const r = await s.call("run_model", { model: SOL, endpoint: "responses", store_output: "relay7d", input: { input: "hi", stream: true, async: true, store: false } });
-    expect(r.isError).toBeFalsy();
-    expect(posts(m.calls, RESPONSES_PATH)[0].body).toEqual({ input: "hi", store: false, model: SOL });
-    const notes = notesOf(r);
-    expect(notes).toContain("input.stream was dropped");
-    expect(notes).toContain("input.async was dropped");
-    expect(notes).toContain("store_output does not apply");
-    await s.close();
-  });
-
-  it("a Relay 422 (an include value it does not offer) is a tool error with its code", async () => {
-    const m = mockFetch([solDetail, responsesRoute(apiError(422, "VALIDATION_ERROR", "include: only reasoning.encrypted_content is offered"))]);
-    const s = await connect({ fetch: m.fetch, tools: runTools });
-    const r = await s.call("run_model", { model: SOL, endpoint: "responses", input: { input: "hi", include: ["file_search_call.results"] } });
+    const r = await s.call("run_model", { model: CHAT_ONLY, endpoint: "responses", input: { input: "hi" } });
     expect(r.isError).toBe(true);
     expect(textOf(r)).toContain("code: VALIDATION_ERROR");
+    expect(posts(m.calls)).toHaveLength(0);
+    await s.close();
+  });
+
+  it("Relay's 422 for a stateful field is the tool error with its code (one POST, nothing billed)", async () => {
+    const m = mockFetch([solDetail, responsesPost(apiError(422, "VALIDATION_ERROR", "previous_response_id is not offered: Relay stores no responses"))]);
+    const s = await connect({ fetch: m.fetch, tools: runTools });
+    const r = await s.call("run_model", { model: SOL, endpoint: "responses", input: { input: "hi", previous_response_id: "resp_x" } });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toContain("code: VALIDATION_ERROR");
+    expect(textOf(r)).toContain("previous_response_id");
     expect(posts(m.calls)).toHaveLength(1);
     await s.close();
   });
 
-  it("an incomplete answer carries a note; a retired model is MODEL_RETIRED with zero POSTs", async () => {
-    const m = mockFetch([
-      solDetail,
-      { method: "GET", path: modelPath("openai/gpt-old"), reply: { json: { ...chatDetail("openai/gpt-old", []), endpoints: null, status: "retired", available: false } } },
-      responsesRoute({ json: { ...RECORDED, status: "incomplete", incomplete_details: { reason: "max_output_tokens" } } }),
-    ]);
+  it("input.stream is dropped with a note; an incomplete answer carries a note", async () => {
+    const m = mockFetch([solDetail, responsesPost({ json: { ...RECORDED, status: "incomplete", incomplete_details: { reason: "max_output_tokens" } } })]);
     const s = await connect({ fetch: m.fetch, tools: runTools });
-    let r = await s.call("run_model", { model: SOL, endpoint: "responses", input: { input: "hi", max_output_tokens: 16 } });
+    const r = await s.call("run_model", { model: SOL, endpoint: "responses", input: { input: "hi", stream: true, max_output_tokens: 16 } });
     expect(r.isError).toBeFalsy();
+    expect(posts(m.calls, RESPONSES_ROUTE)[0].body).toEqual({ input: "hi", max_output_tokens: 16, model: SOL });
+    expect(notesOf(r)).toContain("input.stream was dropped");
     expect(notesOf(r)).toContain("cut short");
-    r = await s.call("run_model", { model: "openai/gpt-old", endpoint: "responses", input: { input: "hi" } });
+    expect(jsonOf(r).output.incomplete_details).toEqual({ reason: "max_output_tokens" });
+    await s.close();
+  });
+
+  it("a retired model is MODEL_RETIRED from the shared run path, zero POSTs", async () => {
+    const OLD = "openai/gpt-old";
+    const m = mockFetch([{ method: "GET", path: modelPath(OLD), reply: { json: chatModelDetail(OLD, { endpoints: null, status: "retired", available: false }) } }, responsesPost()]);
+    const s = await connect({ fetch: m.fetch, tools: runTools });
+    const r = await s.call("run_model", { model: OLD, endpoint: "responses", input: { input: "hi" } });
     expect(r.isError).toBe(true);
     expect(textOf(r)).toContain("code: MODEL_RETIRED");
-    expect(posts(m.calls)).toHaveLength(1);
+    expect(posts(m.calls)).toHaveLength(0);
     await s.close();
-  });
-
-  it("outputText joins output_text parts of message items only", () => {
-    expect(outputText(RECORDED)).toBe("TCP is reliable and ordered. UDP is fast and connectionless.");
-    expect(outputText({ output: [{ type: "function_call", name: "get_weather", arguments: "{}" }] })).toBeNull();
-    expect(outputText(null)).toBeNull();
   });
 });

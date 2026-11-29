@@ -10,12 +10,11 @@ import { MODE_SENTENCE, catalogTools } from "../../src/tools/catalog.js";
 import { HOSTED_PATH_REFUSAL, filesTools } from "../../src/tools/files.js";
 import { ASYNC_NOTE, DO_NOT_RESUBMIT, DROPPED_NOTE, runTools } from "../../src/tools/run.js";
 import { apiError, connect, mockFetch, posts, textOf, type Route } from "../helpers/harness.js";
-import { GPT_IMAGE, PRICING, jsonOf, modelDetail, modelPath, notesOf } from "../fixtures/relay.js";
+import { CHAT_ROUTE, GPT_IMAGE, PRICING, chatModelDetail, jsonOf, modelDetail, modelPath, notesOf } from "../fixtures/relay.js";
 
 const TASK = "direct:0a17c0de-0000-4000-8000-000000000017";
 const GPT_ROUTE = "/v2/image/gpt-image-2/generate";
 const CHAT = "openai/gpt-5.4";
-const CHAT_ROUTE = "/v2/openai/v1/chat/completions";
 const IMG_URL = "https://cdn.relaygpu.test/content/out.png";
 
 const asyncSchema = { type: "object", properties: { prompt: { type: "string" }, image: { type: "string" }, async: { type: "boolean" } } };
@@ -27,13 +26,7 @@ const gptDetail: Route = {
 const chatDetail: Route = {
   method: "GET",
   path: modelPath(CHAT),
-  reply: {
-    json: modelDetail(CHAT, {
-      tag: "text-to-text",
-      request_schema: { type: "object", properties: { messages: { type: "array" }, max_tokens: { type: "integer" } } },
-      endpoint: { path: CHAT_ROUTE, async_default: false },
-    }),
-  },
+  reply: { json: chatModelDetail(CHAT) },
 };
 const accepted = (replayed = false): Route => ({
   method: "POST",

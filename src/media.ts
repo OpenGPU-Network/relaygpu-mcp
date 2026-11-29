@@ -105,6 +105,8 @@ export function decodeMedia(s: string): Media | null {
 const HTTP_URL = /^https?:\/\/\S+$/i;
 /** Fields that carry links but never a result (poll and callback addresses, schema pointers). */
 const NON_RESULT_KEYS = new Set(["poll_url", "webhook_url", "request_schema_url", "response_schema_url", "status_url", "cancel_url"]);
+/** Fields whose value is an opaque token the caller sends back as is (a Responses reasoning item): never media, never a link. */
+const OPAQUE_KEYS = new Set(["encrypted_content"]);
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -202,6 +204,7 @@ export async function formatResult(body: unknown, opts: MediaOptions): Promise<F
   // Synchronous walk, copy-on-write: a body without media comes back as the same object.
   const walk = (v: unknown, key: string | null): unknown => {
     if (typeof v === "string") {
+      if (key && OPAQUE_KEYS.has(key)) return v;
       if (v.startsWith("data:") || v.length >= MIN_BASE64_CHARS) {
         const media = found.has(v) ? found.get(v)! : decodeMedia(v);
         if (media) {

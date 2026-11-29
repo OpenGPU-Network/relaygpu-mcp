@@ -56,6 +56,25 @@ export function modelDetail(name: string, over: Record<string, unknown> = {}): R
   };
 }
 
+export const CHAT_ROUTE = "/v2/openai/v1/chat/completions";
+
+/** A chat model's detail on its primary route (chat completions); `endpoints` as the detail lists them. */
+export function chatModelDetail(name: string, over: Record<string, unknown> & { endpoints?: string[] | null } = {}): Record<string, unknown> {
+  const endpoint = (over.endpoint as Record<string, unknown> | undefined) ?? {};
+  return modelDetail(name, {
+    tag: "text-to-text",
+    sources: ["openai"],
+    endpoints: ["chat_completions"],
+    store_output_supported: false,
+    request_schema: { type: "object", required: ["model", "messages"], properties: { model: { type: "string" }, messages: { type: "array" }, max_tokens: { type: "integer" } } },
+    request_example: { model: name, messages: [{ role: "user", content: "Hello" }] },
+    pricing: [{ mode: "direct", model: `openai.${name}`, billing_type: "per_token", per_1m_input_tokens: 1.25, per_1m_output_tokens: 10 }],
+    result_field: "choices",
+    ...over,
+    endpoint: { path: CHAT_ROUTE, operation_id: "openai_chat_completions", streams: true, ...endpoint },
+  });
+}
+
 export const PRICING = {
   pricing: [
     { mode: "direct", model: `image.${QWEN}`, billing_type: "per_image", per_image: 0.036 },
